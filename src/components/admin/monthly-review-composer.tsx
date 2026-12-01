@@ -10,6 +10,8 @@ import {
 import {
   defaultReviewMonthValue,
   formatReviewMonthName,
+  type MonthlyMilestone,
+  type MonthlyPersonalBest,
 } from '@/lib/monthly-swim-stats-shared'
 import {
   monthlyReviewSubject,
@@ -42,6 +44,30 @@ const audienceOptions: {
     value: 'individuals',
     label: 'Individuals',
     description: 'Pick specific people below.',
+  },
+]
+
+const SAMPLE_PERSONAL_BESTS: MonthlyPersonalBest[] = [
+  { event: '100 FR', time: '01:04.26', poolLength: 'SCY', date: '2026-01-08' },
+  { event: '50 FL', time: '00:31.94', poolLength: 'SCY', date: '2026-01-21' },
+]
+
+const SAMPLE_MILESTONES: MonthlyMilestone[] = [
+  {
+    id: 1,
+    track: 'distance_year',
+    threshold: 100,
+    period: '2026',
+    label: null,
+    swimDate: '2026-01-12',
+  },
+  {
+    id: 2,
+    track: 'streak_weeks',
+    threshold: 4,
+    period: '',
+    label: null,
+    swimDate: '2026-01-18',
   },
 ]
 
@@ -125,6 +151,10 @@ export function MonthlyReviewComposer({
         userCheckIns: previewNoCheckIns ? 0 : 6,
         userMiles: previewNoCheckIns ? '0' : '2.1',
         hasNoCheckIns: previewNoCheckIns,
+        rank: previewNoCheckIns ? null : { rank: 4, of: 28 },
+        timedSwimCount: previewNoCheckIns ? 0 : 5,
+        personalBests: previewNoCheckIns ? [] : SAMPLE_PERSONAL_BESTS,
+        milestones: previewNoCheckIns ? [] : SAMPLE_MILESTONES,
       }),
     [
       templateHtml,
@@ -212,9 +242,12 @@ export function MonthlyReviewComposer({
             Team averages and winners come from{' '}
             <code className="text-xs">aggr_distance</code> for the selected
             month. Recipients with no check-ins get a nudge to start logging;
-            everyone else sees their personal totals. A Vercel Cron also sends
-            automatically on the 1st of each month (previous month, all
-            members). Sends are recorded in{' '}
+            everyone else sees their personal totals, leaderboard rank (by
+            distance), milestones earned that month from{' '}
+            <code className="text-xs">milestone</code>, timed swim count, and
+            any PBs from <code className="text-xs">timed_record</code>. A
+            Vercel Cron also sends automatically at 3pm Pacific on the 1st
+            (previous month, all members). Sends are recorded in{' '}
             <code className="text-xs">email_tracking</code>; retries skip
             recipients who already got that month’s email.
           </p>

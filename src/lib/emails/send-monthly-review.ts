@@ -18,10 +18,15 @@ import {
   formatReviewMonthName,
   formatSwimCount,
   formatSwimMiles,
+  getMonthlyMilestones,
   getMonthlySwimStats,
+  getMonthlyTimedSwims,
   getTeamMemberUserIds,
   parseReviewMonth,
+  rankMonthlySwimmers,
+  summarizeMonthlyMilestones,
   summarizeMonthlySwimStats,
+  summarizeTimedSwims,
 } from '@/lib/monthly-swim-stats'
 import {
   describeRecipientFailures,
@@ -216,11 +221,24 @@ export async function dispatchMonthlyReviewCampaign(
   }
 
   const memberUserIds = await getTeamMemberUserIds(supabase)
-  const stats = await getMonthlySwimStats(
-    parsed.isoMonth,
-    memberUserIds,
-    supabase,
-  )
+  const [stats, timedSwims, milestonesByUser] = await Promise.all([
+    getMonthlySwimStats(parsed.isoMonth, memberUserIds, supabase),
+    getMonthlyTimedSwims(parsed.isoMonth, memberUserIds, supabase),
+    getMonthlyMilestones(parsed.isoMonth, memberUserIds, supabase),
+  ])
+  const ranks = rankMonthlySwimmers(stats.byUser)
+  const personalStats = (userId: string | null | undefined) => {
+    const totals = userId ? stats.byUser.get(userId) : undefined
+    return {
+      userCheckIns: totals?.checkIns ?? 0,
+      userMiles: formatSwimMiles(totals?.yards ?? 0),
+      rank: (userId && ranks.get(userId)) || null,
+      ...summarizeTimedSwims((userId && timedSwims.get(userId)) || []),
+      milestones: summarizeMonthlyMilestones(
+        (userId && milestonesByUser.get(userId)) || [],
+      ),
+    }
+  }
   const highlights = summarizeMonthlySwimStats(
     stats.byUser,
     stats.team,
@@ -259,11 +277,7 @@ export async function dispatchMonthlyReviewCampaign(
     for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
       const chunk = recipients.slice(i, i + BATCH_SIZE)
       const payload = chunk.map((recipient) => {
-        const userStats = recipient.userId
-          ? stats.byUser.get(recipient.userId)
-          : undefined
-        const userCheckIns = userStats?.checkIns ?? 0
-        const userMiles = formatSwimMiles(userStats?.yards ?? 0)
+        const personal = personalStats(recipient.userId)
         const html = personalizeMonthlyReviewEmail(htmlTemplate, {
           firstName: recipient.firstName || 'there',
           monthName,
@@ -271,9 +285,8 @@ export async function dispatchMonthlyReviewCampaign(
           averageMiles,
           winnerCheckIns,
           winnerMiles,
-          userCheckIns,
-          userMiles,
-          hasNoCheckIns: userCheckIns === 0,
+          ...personal,
+          hasNoCheckIns: personal.userCheckIns === 0,
         })
         return {
           from,
@@ -314,10 +327,7 @@ export async function dispatchMonthlyReviewCampaign(
         const recipient = chunk[index]
         if (!recipient) return []
         if (id) emailIds.push(id)
-        const userStats = recipient.userId
-          ? stats.byUser.get(recipient.userId)
-          : undefined
-        const userCheckIns = userStats?.checkIns ?? 0
+        const personal = personalStats(recipient.userId)
         return {
           emailId: id ?? `pending-${recipient.id}-${Date.now()}`,
           recipientEmail: recipient.email.trim().toLowerCase(),
@@ -335,8 +345,13 @@ export async function dispatchMonthlyReviewCampaign(
             averageMiles,
             winnerCheckIns: highlights.winnerCheckIns,
             winnerMiles,
-            userCheckIns,
-            hasNoCheckIns: userCheckIns === 0,
+            userCheckIns: personal.userCheckIns,
+            hasNoCheckIns: personal.userCheckIns === 0,
+            userRank: personal.rank?.rank ?? null,
+            rankedSwimmers: personal.rank?.of ?? null,
+            userTimedSwims: personal.timedSwimCount,
+            userPersonalBests: personal.personalBests.length,
+            userMilestones: personal.milestones.length,
             source,
           },
         }

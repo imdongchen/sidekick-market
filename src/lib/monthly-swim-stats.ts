@@ -3,23 +3,35 @@ import { isAdminDemoMode } from '@/lib/admin-demo-server'
 import {
   emptyMonthlySwimTotals,
   monthDateRange,
+  type MonthlyMilestone,
   type MonthlySwimTotals,
+  type MonthlyTimedSwim,
 } from '@/lib/monthly-swim-stats-shared'
 import { createClient } from '@/supabase/server'
 import type { Database } from '@/types/database'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-export type { MonthlySwimTotals } from '@/lib/monthly-swim-stats-shared'
+export type {
+  MonthlyMilestone,
+  MonthlyRank,
+  MonthlySwimTotals,
+  MonthlyTimedSwim,
+  MonthlyTimedSwimSummary,
+} from '@/lib/monthly-swim-stats-shared'
 export {
   defaultReviewMonthValue,
   formatAverageCheckIns,
   formatReviewMonthName,
   formatSwimCount,
   formatSwimMiles,
+  milestoneBadgeTitle,
   monthDateRange,
   parseReviewMonth,
   previousReviewMonthValue,
+  rankMonthlySwimmers,
+  summarizeMonthlyMilestones,
   summarizeMonthlySwimStats,
+  summarizeTimedSwims,
 } from '@/lib/monthly-swim-stats-shared'
 
 export type MonthlySwimStats = {
@@ -163,6 +175,154 @@ export async function getMonthlySwimStats(
   }
 
   return { team, byUser }
+}
+
+const TIMED_RECORD_COLUMNS =
+  'id, createdBy, date, swimEvent, time, poolLength, isPR, wasPR'
+
+/**
+ * Timed swims recorded in the month, keyed by profile.userId.
+ * The swim date is timed_record.date, falling back to the linked
+ * workout_log.date when the record has none.
+ */
+export async function getMonthlyTimedSwims(
+  isoMonth: string,
+  userIds: Array<string | null | undefined>,
+  supabase: DbClient = createClient(),
+): Promise<Map<string, MonthlyTimedSwim[]>> {
+  const ids = [...new Set(userIds.filter((id): id is string => !!id))]
+  const byUser = new Map<string, MonthlyTimedSwim[]>()
+  if (ids.length === 0 || isAdminDemoMode()) return byUser
+
+  const { start, endExclusive } = monthDateRange(isoMonth)
+  const seen = new Set<number>()
+  const pageSize = 1000
+
+  const add = (row: {
+    id: number
+    createdBy: string
+    date: string
+    swimEvent: string
+    time: string
+    poolLength: MonthlyTimedSwim['poolLength']
+    isPR: boolean | null
+    wasPR: boolean | null
+  }) => {
+    if (seen.has(row.id)) return
+    seen.add(row.id)
+    const list = byUser.get(row.createdBy) ?? []
+    list.push({
+      event: row.swimEvent,
+      time: row.time,
+      poolLength: row.poolLength,
+      date: row.date,
+      isPB: !!row.isPR || !!row.wasPR,
+    })
+    byUser.set(row.createdBy, list)
+  }
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('timed_record')
+      .select(TIMED_RECORD_COLUMNS)
+      .in('createdBy', ids)
+      .gte('date', start)
+      .lt('date', endExclusive)
+      .order('id')
+      .range(from, from + pageSize - 1)
+
+    if (error) {
+      console.error('monthly timed swims query failed', error.message)
+      break
+    }
+    const rows = data ?? []
+    for (const row of rows) {
+      if (row.date) add({ ...row, date: row.date })
+    }
+    if (rows.length < pageSize) break
+  }
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('timed_record')
+      .select(`${TIMED_RECORD_COLUMNS}, workout_log!inner(date)`)
+      .in('createdBy', ids)
+      .is('date', null)
+      .gte('workout_log.date', start)
+      .lt('workout_log.date', endExclusive)
+      .order('id')
+      .range(from, from + pageSize - 1)
+
+    if (error) {
+      console.error('monthly timed swims (log date) query failed', error.message)
+      break
+    }
+    const rows = data ?? []
+    for (const row of rows) {
+      const logDate = row.workout_log?.date
+      if (logDate) add({ ...row, date: logDate })
+    }
+    if (rows.length < pageSize) break
+  }
+
+  return byUser
+}
+
+const MILESTONE_COLUMNS =
+  'id, userId, track, threshold, period, label, workoutLogId, backfilled'
+
+/**
+ * Milestones earned in the month (by earning swim date), keyed by userId.
+ * Backfilled rows are excluded — they weren't earned in a particular month.
+ * Matches the iOS monthly review grouping on `workout_log.date`.
+ */
+export async function getMonthlyMilestones(
+  isoMonth: string,
+  userIds: Array<string | null | undefined>,
+  supabase: DbClient = createClient(),
+): Promise<Map<string, MonthlyMilestone[]>> {
+  const ids = [...new Set(userIds.filter((id): id is string => !!id))]
+  const byUser = new Map<string, MonthlyMilestone[]>()
+  if (ids.length === 0 || isAdminDemoMode()) return byUser
+
+  const { start, endExclusive } = monthDateRange(isoMonth)
+  const pageSize = 1000
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from('milestone')
+      .select(`${MILESTONE_COLUMNS}, workout_log!inner(date)`)
+      .in('userId', ids)
+      .eq('backfilled', false)
+      .gte('workout_log.date', start)
+      .lt('workout_log.date', endExclusive)
+      .order('id')
+      .range(from, from + pageSize - 1)
+
+    if (error) {
+      console.error('monthly milestones query failed', error.message)
+      break
+    }
+
+    const rows = data ?? []
+    for (const row of rows) {
+      const swimDate = row.workout_log?.date
+      if (!swimDate) continue
+      const list = byUser.get(row.userId) ?? []
+      list.push({
+        id: row.id,
+        track: row.track,
+        threshold: row.threshold,
+        period: row.period ?? '',
+        label: row.label ?? null,
+        swimDate,
+      })
+      byUser.set(row.userId, list)
+    }
+    if (rows.length < pageSize) break
+  }
+
+  return byUser
 }
 
 /** All non-deactivated member auth UUIDs (RLS-scoped unless using service role). */
