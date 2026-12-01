@@ -1,8 +1,124 @@
+import type { PoolLength } from '@/types/database'
 import { yardsToMiles } from '@/utils/yard'
 
 export type MonthlySwimTotals = {
   checkIns: number
   yards: number
+}
+
+export type MonthlyTimedSwim = {
+  event: string
+  /** mm:ss.hh as stored in timed_record.time */
+  time: string
+  poolLength: PoolLength
+  /** YYYY-MM-DD */
+  date: string
+  /** Set a personal best when recorded (even if since beaten). */
+  isPB: boolean
+}
+
+export type MonthlyPersonalBest = {
+  event: string
+  time: string
+  poolLength: PoolLength
+  date: string
+}
+
+export type MonthlyTimedSwimSummary = {
+  timedSwimCount: number
+  /** One entry per event + pool length (fastest PB that month), by date. */
+  personalBests: MonthlyPersonalBest[]
+}
+
+export type MonthlyRank = {
+  rank: number
+  /** Members with any swim activity that month. */
+  of: number
+}
+
+export type MonthlyMilestone = {
+  track: string
+  threshold: number
+  period: string
+  /** YYYY-MM-DD of the earning swim. */
+  swimDate: string
+  /** Challenge / waypoint name when present. */
+  label: string | null
+  id: number
+}
+
+/** Display order matches Sidekick/Core/Models/MilestoneModels.swift. */
+const MILESTONE_TRACK_RANK: Record<string, number> = {
+  oceans_seven: 0,
+  challenge_finish: 1,
+  distance_lifetime: 2,
+  distance_year: 3,
+  stroke_FL: 4,
+  streak_weeks: 5,
+  practice_count: 6,
+  stroke_BA: 7,
+  stroke_BR: 8,
+  challenge_waypoint: 9,
+}
+
+/** Badge copy matching the iOS MilestoneCatalog titles. */
+export function milestoneBadgeTitle(milestone: {
+  track: string
+  threshold: number
+  period?: string | null
+  label?: string | null
+}) {
+  const { track, threshold, label } = milestone
+  const period = milestone.period ?? ''
+  switch (track) {
+    case 'distance_lifetime':
+      return `${threshold} lifetime miles`
+    case 'distance_year':
+      return `${threshold} miles in ${period}`
+    case 'practice_count':
+      return `${threshold} practices`
+    case 'streak_weeks':
+      return `${threshold}-week streak`
+    case 'stroke_FL':
+      return threshold === 1 ? 'Mile of Fly' : `${threshold} miles of fly`
+    case 'stroke_BA':
+      return `${threshold} miles of backstroke`
+    case 'stroke_BR':
+      return `${threshold} miles of breaststroke`
+    case 'challenge_finish':
+      return threshold === 1
+        ? `${label ?? 'Challenge'} complete`
+        : `${label ?? 'Challenge'} ×${threshold}`
+    case 'challenge_waypoint':
+      return label ?? `Waypoint ${threshold}`
+    case 'oceans_seven':
+      return `Oceans Seven ${period}`
+    default:
+      return 'Milestone'
+  }
+}
+
+/**
+ * Highest tier per track (and period), matching iOS `MilestoneCatalog.monthly`
+ * for a single swimmer. Newest swim first.
+ */
+export function summarizeMonthlyMilestones(
+  milestones: MonthlyMilestone[],
+): MonthlyMilestone[] {
+  const best = new Map<string, MonthlyMilestone>()
+  for (const milestone of milestones) {
+    const key = `${milestone.track}|${milestone.period}`
+    const current = best.get(key)
+    if (current && current.threshold >= milestone.threshold) continue
+    best.set(key, milestone)
+  }
+  return [...best.values()].sort((a, b) => {
+    const left = MILESTONE_TRACK_RANK[a.track] ?? Number.MAX_SAFE_INTEGER
+    const right = MILESTONE_TRACK_RANK[b.track] ?? Number.MAX_SAFE_INTEGER
+    if (left !== right) return left - right
+    if (a.swimDate !== b.swimDate) return b.swimDate.localeCompare(a.swimDate)
+    return b.id - a.id
+  })
 }
 
 /** YYYY-MM for `<input type="month" />`. */
@@ -106,5 +222,91 @@ export function summarizeMonthlySwimStats(
     winnerCheckIns,
     winnerYards,
     memberCount: n,
+  }
+}
+
+/**
+ * Leaderboard position by distance (check-ins break ties), matching the
+ * review page's team race. Tied members share a rank (1, 2, 2, 4).
+ */
+export function rankMonthlySwimmers(
+  byUser: Map<string, MonthlySwimTotals>,
+): Map<string, MonthlyRank> {
+  const active = [...byUser.entries()]
+    .filter(([, t]) => t.checkIns > 0 || t.yards > 0)
+    .sort(([, a], [, b]) => b.yards - a.yards || b.checkIns - a.checkIns)
+
+  const ranks = new Map<string, MonthlyRank>()
+  active.forEach(([userId, totals], index) => {
+    const prev = index > 0 ? active[index - 1] : undefined
+    const tied =
+      prev &&
+      prev[1].yards === totals.yards &&
+      prev[1].checkIns === totals.checkIns
+    const rank = tied ? ranks.get(prev[0])!.rank : index + 1
+    ranks.set(userId, { rank, of: active.length })
+  })
+  return ranks
+}
+
+export function formatOrdinal(n: number) {
+  const mod100 = n % 100
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`
+  switch (n % 10) {
+    case 1:
+      return `${n}st`
+    case 2:
+      return `${n}nd`
+    case 3:
+      return `${n}rd`
+    default:
+      return `${n}th`
+  }
+}
+
+function parseSwimTimeHundredths(time: string) {
+  const match = /^(\d+):(\d{1,2})(?:\.(\d{1,2}))?$/.exec(time.trim())
+  if (!match) return Number.POSITIVE_INFINITY
+  const hundredths = (match[3] ?? '0').padEnd(2, '0')
+  return (
+    Number(match[1]) * 6000 + Number(match[2]) * 100 + Number(hundredths)
+  )
+}
+
+/** "00:27.02" → "27.02", "01:01.21" → "1:01.21" (swim-meet style). */
+export function formatSwimTime(time: string) {
+  const match = /^(\d+):(\d{1,2})(\.\d{1,2})?$/.exec(time.trim())
+  if (!match) return time
+  const minutes = Number(match[1])
+  const fraction = match[3] ?? ''
+  if (minutes === 0) return `${Number(match[2])}${fraction}`
+  return `${minutes}:${match[2].padStart(2, '0')}${fraction}`
+}
+
+export function summarizeTimedSwims(
+  swims: MonthlyTimedSwim[],
+): MonthlyTimedSwimSummary {
+  const fastestByEvent = new Map<string, MonthlyPersonalBest>()
+  for (const swim of swims) {
+    if (!swim.isPB) continue
+    const key = `${swim.event.trim().toLowerCase()}|${swim.poolLength}`
+    const current = fastestByEvent.get(key)
+    if (
+      !current ||
+      parseSwimTimeHundredths(swim.time) < parseSwimTimeHundredths(current.time)
+    ) {
+      fastestByEvent.set(key, {
+        event: swim.event.trim(),
+        time: swim.time,
+        poolLength: swim.poolLength,
+        date: swim.date,
+      })
+    }
+  }
+  return {
+    timedSwimCount: swims.length,
+    personalBests: [...fastestByEvent.values()].sort((a, b) =>
+      a.date.localeCompare(b.date),
+    ),
   }
 }

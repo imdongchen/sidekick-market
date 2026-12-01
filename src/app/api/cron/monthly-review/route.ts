@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 /**
- * Vercel Cron: 1st of each month at 15:00 UTC (`vercel.json`).
+ * Vercel Cron: 1st of each month at 23:00 UTC / 3pm Pacific (`vercel.json`).
  * Sends the previous calendar month's swim review to all members.
  *
  * Auth: `Authorization: Bearer <CRON_SECRET>` (Vercel Cron sends this when

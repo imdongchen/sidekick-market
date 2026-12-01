@@ -9,6 +9,8 @@ export type Json =
 export type Role = 'coach' | 'swimmer' | 'admin'
 export type Status = 'active' | 'deactivated' | 'pending' | 'invited'
 export type TimeSpan = 'week' | 'month' | 'year' | 'max'
+export type Stroke = 'FR' | 'BR' | 'BA' | 'FL' | 'IM' | 'KK'
+export type PoolLength = 'SCY' | 'SCM' | 'LCM'
 
 export type Profile = {
   id: number
@@ -91,6 +93,46 @@ export type AggrDistance = {
   strokeDistances: Json
 }
 
+/** Permanent achievement earned by crossing a track threshold. */
+export type Milestone = {
+  id: number
+  userId: string
+  teamId: number | null
+  track: string
+  threshold: number
+  /** '' for lifetime tracks, year (e.g. '2026') for distance_year. */
+  period: string
+  workoutLogId: number | null
+  earnedAt: string
+  seenAt: string | null
+  backfilled: boolean
+  /** Challenge / waypoint name when track is a famous-swim challenge. */
+  label: string | null
+}
+
+/** A timed swim logged against a workout_log check-in. */
+export type TimedRecord = {
+  id: number
+  workoutLogId: number | null
+  distance: number | null
+  stroke: Stroke | null
+  /** mm:ss.hh */
+  time: string
+  createdBy: string
+  createdAt: string
+  teamId: number | null
+  /** Current personal best for this event. */
+  isPR: boolean | null
+  /** Was a personal best when recorded (stays true after being beaten). */
+  wasPR: boolean | null
+  /** Often null; fall back to the linked workout_log.date. */
+  date: string | null
+  meetEventId: number | null
+  lastPRId: number | null
+  swimEvent: string
+  poolLength: PoolLength
+}
+
 export type Database = {
   public: {
     Tables: {
@@ -136,6 +178,36 @@ export type Database = {
         Update: Partial<AggrDistance>
         Relationships: []
       }
+      timed_record: {
+        Row: TimedRecord
+        Insert: Partial<TimedRecord> &
+          Pick<TimedRecord, 'time' | 'createdBy' | 'swimEvent'>
+        Update: Partial<TimedRecord>
+        Relationships: [
+          {
+            foreignKeyName: 'timed_record_workoutLogId_workout_log_id_fk'
+            columns: ['workoutLogId']
+            isOneToOne: false
+            referencedRelation: 'workout_log'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      milestone: {
+        Row: Milestone
+        Insert: Partial<Milestone> &
+          Pick<Milestone, 'userId' | 'track' | 'threshold'>
+        Update: Partial<Milestone>
+        Relationships: [
+          {
+            foreignKeyName: 'milestone_workoutLogId_fkey'
+            columns: ['workoutLogId']
+            isOneToOne: false
+            referencedRelation: 'workout_log'
+            referencedColumns: ['id']
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
@@ -147,6 +219,8 @@ export type Database = {
       Role: Role
       Status: Status
       TimeSpan: TimeSpan
+      Stroke: Stroke
+      PoolLength: PoolLength
     }
     CompositeTypes: {
       [_ in never]: never
